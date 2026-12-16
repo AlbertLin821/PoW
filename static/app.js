@@ -179,6 +179,10 @@ window.addEventListener('message', async event => {
     else request.reject(new Error('編輯後文件匯出失敗。'));
     return;
   }
+  if (event.data?.type === 'scroll-sync') {
+    relayScroll(event);
+    return;
+  }
   if (event.data?.type === 'preview-state') {
     for (const side of ['original', 'converted'])
       if (
@@ -213,6 +217,7 @@ window.addEventListener('message', async event => {
     if (!ok) $('#' + task.side + '-placeholder').textContent = '無法預覽此文件，仍可下載檢視';
     else updateViewer(task.side, { page: 1, total: event.data.total || 1 });
     task.resolve(ok);
+    if (ok) updateMarks();
   }
 });
 function detailError(data) {
@@ -487,9 +492,68 @@ function showChanged() {
   toggleSettings(true, 'review');
   render();
 }
+// ---------- 左右對照：同步捲動與標示修改段落 ----------
+// 兩側文件的段落以「主文件區塊序號」對應（段落與表格依序編號），轉換不會增刪區塊，兩側序號一致。
+const sides = ['original', 'converted'];
+function postToFrame(side, message) {
+  const frame = $('#' + side + '-preview');
+  const job = state.viewers[side]?.job;
+  if (job && !frame.hidden && frame.contentWindow)
+    frame.contentWindow.postMessage({ ...message, job }, '*');
+}
+function relayScroll(event) {
+  const side = sides.find(
+    s =>
+      event.source === $('#' + s + '-preview').contentWindow &&
+      state.viewers[s]?.job === event.data.job,
+  );
+  if (!side || !$('#sync-scroll').checked || innerWidth <= 650) return;
+  const { ratio, block, fraction } = event.data;
+  if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return;
+  const message = { type: 'scroll-to', ratio: Math.min(1, Math.max(0, ratio)) };
+  if (Number.isInteger(block) && block >= 0 && Number.isFinite(fraction)) {
+    message.block = block;
+    message.fraction = Math.min(1, Math.max(0, fraction));
+  }
+  postToFrame(side === 'original' ? 'converted' : 'original', message);
+}
+function updateMarks() {
+  const enabled = $('#show-marks').checked && !!state.doc;
+  const fresh = !!(state.converted && state.convertedRevision === state.revision && state.changes);
+  const rows = new Map(state.rows.map(r => [r.id, r]));
+  let items = [];
+  if (fresh) {
+    items = state.changes
+      .filter(c => rows.has(c.paragraph_id))
+      .map(c => ({
+        block: c.block,
+        text: rows.get(c.paragraph_id).text,
+        label: '已修改：' + c.items.map(k => changeLabels[k] || k).join('、'),
+      }));
+  } else if (enabled) {
+    let p;
+    try {
+      p = profileUnchecked();
+    } catch {
+      p = null;
+    }
+    if (p)
+      for (const r of state.rows) {
+        const role = state.roles.get(r.id) || 'keep';
+        if (role === 'keep' || !r.editable) continue;
+        const diff = differences(r, p, role);
+        if (diff.length)
+          items.push({ block: r.block, text: r.text, label: '將調整：' + diff.join('；') });
+      }
+  }
+  postToFrame('original', { type: 'marks', enabled, tone: 'pending', items });
+  postToFrame('converted', { type: 'marks', enabled: enabled && fresh, tone: 'done', items });
+}
+
 function renderInsights() {
   const box = $('#insights');
   box.hidden = !state.doc;
+  updateMarks();
   if (!state.doc || !state.defaults) return;
   const title = $('#insights-title');
   const list = $('#insights-items');
@@ -667,6 +731,7 @@ async function clearFile(resetInput = true) {
   state.reasons.clear();
   state.needsReview.clear();
   state.overrides.clear();
+  state.changes = null;
   resetFilter('changed');
   if (resetInput) $('#document-file').value = '';
   $('#filename').textContent = '';
@@ -777,6 +842,7 @@ async function init() {
   });
   action('#upload-document', () => $('#document-file').click());
   action('#pick-document', () => $('#document-file').click());
+  $('#show-marks').addEventListener('change', updateMarks);
   action('#inspect-paragraphs', () => toggleSettings(true, 'review'));
   $('#document-file').addEventListener('change', e => {
     const file = e.target.files[0];
@@ -967,11 +1033,22 @@ async function init() {
       const blob = await response.blob();
       if (!current()) return;
       state.summary = readSummary(response);
+      state.changes = null;
+      const reportId = response.headers.get('X-PoW-Report');
       const shown = await showPreview('converted', blob);
       if (!current()) return;
       state.converted = true;
       state.convertedRevision = revision;
       renderInsights();
+      if (reportId)
+        api(`/documents/${doc}/reports/${encodeURIComponent(reportId)}`)
+          .then(r => r.json())
+          .then(data => {
+            if (state.doc !== doc || state.convertedRevision !== revision) return;
+            state.changes = Array.isArray(data.paragraphs) ? data.paragraphs : null;
+            updateMarks();
+          })
+          .catch(() => {});
       if (innerWidth <= 650) selectView('converted');
       $('#converted-state').textContent = shown ? '已轉換，可編輯' : '已轉換，預覽未顯示';
       $('#download-edited').hidden = !shown;

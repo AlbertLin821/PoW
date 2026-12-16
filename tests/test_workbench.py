@@ -236,3 +236,21 @@ def test_preview_exposes_change_summary_header():
         response=client.post('/api/documents/'+doc['document_id']+'/preview',json=body,headers=h)
         summary=json.loads(response.headers['x-pow-summary'])
         assert summary['changed_paragraphs']==1 and summary['text_preserved'] is True
+
+def test_block_index_counts_tables_but_not_bookmarks():
+    tbl='<w:tbl><w:tr><w:tc><w:p><w:r><w:t>表</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+    d=WordDocument(fixture('<w:p><w:r><w:t>一</w:t></w:r></w:p>'+tbl+'<w:bookmarkStart w:id="0" w:name="x"/><w:p><w:r><w:t>二</w:t></w:r></w:p>'))
+    assert [r['block'] for r in d.rows]==[0,2]
+
+def test_preview_report_lists_changed_paragraphs_for_highlighting():
+    with TestClient(app) as client:
+        h={'x-pow-token':client.get('/api/session').json()['token']}
+        doc=client.post('/api/documents',content=fixture(),headers=h).json()['document_id']
+        body={'profile':Profile().model_dump(),'selections':[{'paragraph_id':'p-1','role':'heading1'},{'paragraph_id':'p-2','role':'keep'}]}
+        first=client.post(f'/api/documents/{doc}/preview',json=body,headers=h).headers['x-pow-report']
+        data=client.get(f'/api/documents/{doc}/reports/{first}',headers=h).json()
+        assert [(p['paragraph_id'],p['block']) for p in data['paragraphs']]==[('p-1',0)]
+        assert 'font' in data['paragraphs'][0]['items']
+        assert client.get(f'/api/documents/{doc}/reports/{first}').status_code==403
+        client.post(f'/api/documents/{doc}/preview',json=body,headers=h)
+        assert client.get(f'/api/documents/{doc}/reports/{first}',headers=h).status_code==404

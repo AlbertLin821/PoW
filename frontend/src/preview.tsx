@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client'
 import {setWasmSource,initWasm,type DocxEditorController} from '@extend-ai/react-docx'
 import {DocxViewerPreview} from './components/extend/docx-viewer'
 import {DocxEditorPreview} from './components/extend/docx-editor'
+import {setupCompare} from './compare'
 
 const job=new URLSearchParams(location.search).get('job')
 const mode=new URLSearchParams(location.search).get('mode')||'viewer'
@@ -44,5 +45,6 @@ async function start(){
  // because opaque sandbox frames cannot create same-origin module workers.
  const bytes=await response.arrayBuffer();setWasmSource(new Response(bytes,{headers:{'Content-Type':'application/wasm'}}));await initWasm()
  createRoot(document.getElementById('root')!).render(<Boundary><App/></Boundary>)
+ setupCompare(job)
 }
 start().catch(()=>{document.getElementById('root')!.textContent='文件元件初始化失敗';parent.postMessage({type:'preview-error',job},'*')})

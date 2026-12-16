@@ -146,6 +146,11 @@ class WordDocument:
         if self.root.xpath('/w:document/w:body/w:sdt',namespaces=NS):
             self.warnings.append('主文件內容控制項內的段落不列入修正。')
         self.rows=[self.inspect(i,p) for i,p in enumerate(self.paras)]
+        # Position among body-level blocks (paragraphs, tables, block content controls), which is
+        # how the browser document viewer numbers what it renders; used to match paragraphs on screen.
+        blocks=[n for n in self.root.find(q('body')) if n.tag in (q('p'),q('tbl'),q('sdt'))]
+        position={id(n):i for i,n in enumerate(blocks)}
+        for row,p in zip(self.rows,self.paras):row['block']=position[id(p)]
         self.protect_front_matter()
 
     def protect_front_matter(self):
@@ -254,7 +259,7 @@ class WordDocument:
                 pp=p.find(q('pPr'))
                 if pp is None:pp=ET.Element(q('pPr'));p.insert(0,pp)
                 setprop(pp,'pageBreakBefore',val=1)
-                layout_changes.append({'paragraph_id':row['id'],'reason':'前置頁標題依Word已儲存分頁明確從新頁開始。'})
+                layout_changes.append({'paragraph_id':row['id'],'block':row['block'],'reason':'前置頁標題依Word已儲存分頁明確從新頁開始。'})
         for i,(p,row) in enumerate(zip(paras,self.rows)):
             role=roles.get(row['id'],'keep')
             if role=='keep':continue
@@ -294,8 +299,8 @@ class WordDocument:
                         elif n.tag!=q('rPr'):remaining=0
                 expected[i]=original[i][removed:]
             items=changed_items(row,role,profile,size,heading,page_break,removed)
-            changes.append({'paragraph_id':row['id'],'role':role,'size_pt':size,'removed_leading':removed,'changed_items':items,
-                            'before':{k:v for k,v in row.items() if k not in ('text','id','role')},
+            changes.append({'paragraph_id':row['id'],'block':row['block'],'role':role,'size_pt':size,'removed_leading':removed,'changed_items':items,
+                            'before':{k:v for k,v in row.items() if k not in ('text','id','role','block')},
                             'after':{'chinese_font':profile.chinese_font,'latin_font':profile.latin_font,'size_pt':size,'alignment':'left' if heading else profile.alignment,'first_line_chars':0 if heading else profile.first_line_chars,'line_spacing':profile.line_spacing}})
         sect=root.find('.//'+q('sectPr'))
         setprop(sect,'pgSz',w=11906,h=16838,orient='portrait')
