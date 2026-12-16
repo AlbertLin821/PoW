@@ -418,6 +418,37 @@ pre {
 }
 .divider { width: 1px; height: 28px; margin-inline: var(--space-1); background: var(--line); }
 
+/* 文件診斷／變更摘要 */
+.insights {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--warning);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.insights[data-mode=result] { border-left-color: var(--success); }
+.insights-title { font-size: var(--text-sm); white-space: nowrap; }
+.insights-items { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+button.chip:hover { border-color: var(--muted); background: var(--surface-3); }
+.chip[data-tone=warning] { border-color: #f0d6ad; background: var(--warning-soft); color: var(--warning); }
+.chip[data-tone=success] { border-color: #bfe0cb; background: var(--success-soft); color: var(--success); }
+
 /* 拖曳中 */
 .document-region.dragging .dropzone-box,
 .document-region.dragging .preview-stage { border-color: var(--accent); background: var(--accent-soft); }

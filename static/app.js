@@ -98,6 +98,7 @@ function updateViewer(side, values) {
 }
 function invalidatePreview() {
   state.revision++;
+  queueMicrotask(renderInsights);
   if (state.converted) $('#converted-state').textContent = '設定已變更';
   $('#download-edited').hidden = true;
   $('#export').disabled = true;
@@ -325,6 +326,7 @@ function render() {
     const role = state.roles.get(r.id) || 'keep',
       diff = differences(r, p, role);
     if (filter === 'review' && !state.needsReview.has(r.id)) continue;
+    if (filter === 'issue' && !state.issue?.ids.has(r.id)) continue;
     if (filter === 'keep' && role !== 'keep' && r.editable) continue;
     if (filter === 'changed' && (role === 'keep' || !r.editable || !diff.length)) continue;
     const title = `第 ${Number(r.id.slice(2))} 段`;
@@ -371,11 +373,14 @@ function render() {
         'p',
         filter === 'review'
           ? '目前沒有標記待確認的段落。可切換至所有段落查看。'
-          : '這個篩選條件沒有段落。',
+          : filter === 'changed'
+            ? '所有段落都已符合目前的格式規格。'
+            : '這個篩選條件沒有段落。',
         'empty',
       ),
     );
   syncDocumentUI();
+  renderInsights();
   $('#ai-preview').textContent = JSON.stringify(
     {
       profile: p,
@@ -387,7 +392,172 @@ function render() {
     2,
   );
 }
+// ---------- 文件診斷與變更摘要 ----------
+const changeLabels = {
+  font: '字型',
+  size: '字級',
+  bold: '標題加粗',
+  alignment: '對齊',
+  indent: '縮排',
+  line_spacing: '行距',
+  spacing: '段距',
+  outline: '大綱層級',
+  page_break: '分頁',
+  leading: '段首空白',
+};
+function readSummary(response) {
+  try {
+    return JSON.parse(response.headers.get('X-PoW-Summary') || 'null');
+  } catch {
+    return null;
+  }
+}
+const distinct = values => [...new Set(values)];
+// 轉換前：找出文件中不一致或與規格不符的地方，每項附上相關段落
+function diagnose(p) {
+  const targets = state.rows.filter(r => r.editable && state.roles.get(r.id) !== 'keep');
+  const body = targets.filter(r => state.roles.get(r.id) === 'body');
+  const fontOf = f => `${f.chinese_font} / ${f.latin_font}`;
+  const issues = [];
+  const add = (label, rows, title) => {
+    if (rows.length) issues.push({ label, title, ids: new Set(rows.map(r => r.id)) });
+  };
+  const fonts = distinct(targets.flatMap(r => r.formats.map(fontOf)));
+  add(
+    fonts.length > 1 ? `字型混用 ${fonts.length} 種` : '字型與規格不同',
+    targets.filter(r =>
+      r.formats.some(f => f.chinese_font !== p.chinese_font || f.latin_font !== p.latin_font),
+    ),
+    '目前使用：' + fonts.join('、'),
+  );
+  const sizes = distinct(body.flatMap(r => r.formats.map(f => f.size))).sort((a, b) => a - b);
+  add(
+    sizes.length > 1 ? `正文字級 ${sizes.length} 種` : '正文字級與規格不同',
+    body.filter(r => r.formats.some(f => f.size !== p.body_size)),
+    '目前正文字級：' + sizes.map(x => x + ' pt').join('、'),
+  );
+  add(
+    '用空白／Tab 排縮排',
+    body.filter(r => r.leading > 0),
+    '段首用空白或 Tab 對齊，換字型或字級後容易跑掉。可在「格式」勾選以首行縮排取代。',
+  );
+  add(
+    '首行縮排不一致',
+    body.filter(
+      r => !r.numbered_heading && (r.first_line_chars ?? -1) !== p.first_line_chars && !r.leading,
+    ),
+    `規格為首行縮排 ${p.first_line_chars} 字`,
+  );
+  const spacings = distinct(targets.map(r => r.line_spacing ?? '固定值'));
+  add(
+    spacings.length > 1 ? `行距 ${spacings.length} 種` : '行距與規格不同',
+    targets.filter(r => r.line_spacing !== p.line_spacing),
+    '目前行距：' + spacings.map(x => (typeof x === 'number' ? x + ' 倍' : x)).join('、'),
+  );
+  add(
+    `${state.needsReview.size} 段角色待確認`,
+    state.rows.filter(r => state.needsReview.has(r.id)),
+    'AI 判斷不確定，請確認是標題還是正文。',
+  );
+  return issues;
+}
+function insightItem(text, { tone = '', title = '', onClick } = {}) {
+  const li = node('li');
+  const el = node(onClick ? 'button' : 'span', text, 'chip');
+  if (tone) el.dataset.tone = tone;
+  if (title) el.title = title;
+  if (onClick) {
+    el.type = 'button';
+    el.addEventListener('click', onClick);
+  }
+  li.append(el);
+  return li;
+}
+function showIssue(issue) {
+  state.issue = issue;
+  const option = $('#filter option[value=issue]');
+  option.textContent = issue.label;
+  option.hidden = false;
+  $('#filter').value = 'issue';
+  toggleSettings(true, 'review');
+  render();
+}
+function showChanged() {
+  $('#filter').value = 'changed';
+  toggleSettings(true, 'review');
+  render();
+}
+function renderInsights() {
+  const box = $('#insights');
+  box.hidden = !state.doc;
+  if (!state.doc || !state.defaults) return;
+  const title = $('#insights-title');
+  const list = $('#insights-items');
+  list.replaceChildren();
+  const summary = state.converted && state.convertedRevision === state.revision && state.summary;
+  if (summary) {
+    box.dataset.mode = 'result';
+    title.textContent = summary.changed_paragraphs
+      ? `已修正 ${summary.changed_paragraphs} / ${summary.paragraphs} 段`
+      : '沒有需要修正的段落';
+    for (const [key, count] of Object.entries(summary.items)) {
+      if (!count) continue;
+      const extra = key === 'leading' ? `（${summary.removed_leading_chars} 字）` : '';
+      list.append(
+        insightItem(`${changeLabels[key] || key} ${count} 段${extra}`, {
+          title: '在「檢查」查看有格式差異的段落',
+          onClick: key === 'page_break' ? undefined : showChanged,
+        }),
+      );
+    }
+    if (summary.text_preserved && summary.package_preserved)
+      list.append(
+        insightItem('✓ 文字內容未變更', {
+          tone: 'success',
+          title: '已逐段比對文字，且圖片、表格等其他封裝內容保持原樣。',
+        }),
+      );
+    return;
+  }
+  box.dataset.mode = 'diagnosis';
+  let p;
+  try {
+    p = profileUnchecked();
+  } catch {
+    return;
+  }
+  const issues = diagnose(p);
+  const pending = state.rows.filter(r => {
+    const role = state.roles.get(r.id) || 'keep';
+    return role !== 'keep' && r.editable && differences(r, p, role).length;
+  }).length;
+  title.textContent = issues.length
+    ? `文件診斷：${pending} 段需要調整`
+    : '文件診斷：格式已符合規格';
+  for (const issue of issues)
+    list.append(
+      insightItem(issue.label + `（${issue.ids.size} 段）`, {
+        tone: 'warning',
+        title: issue.title,
+        onClick: () => showIssue(issue),
+      }),
+    );
+  const skipped = state.rows.filter(r => !r.editable && r.text.trim());
+  if (skipped.length)
+    list.append(
+      insightItem(`${skipped.length} 段含圖表或特殊物件，保留原樣`, {
+        title: '含圖片、公式、欄位、清單編號等的段落不會修改。',
+        onClick: () => showIssue({ label: '保留原樣的段落', ids: new Set(skipped.map(r => r.id)) }),
+      }),
+    );
+}
+
 // 依是否已載入文件，切換引導區／預覽區與相關按鈕
+function resetFilter(value) {
+  state.issue = null;
+  $('#filter option[value=issue]').hidden = true;
+  $('#filter').value = value;
+}
 function syncDocumentUI() {
   const loaded = !!state.doc;
   $('#dropzone').hidden = loaded;
@@ -497,6 +667,7 @@ async function clearFile(resetInput = true) {
   state.reasons.clear();
   state.needsReview.clear();
   state.overrides.clear();
+  resetFilter('changed');
   if (resetInput) $('#document-file').value = '';
   $('#filename').textContent = '';
   $('#filename').hidden = true;
@@ -525,6 +696,7 @@ async function upload(file) {
     state.rows = data.paragraphs;
     state.canExport = data.can_export;
     for (const r of state.rows) state.roles.set(r.id, r.editable ? r.role : 'keep');
+    resetFilter('changed');
     $('#filename').textContent = file.name;
     $('#filename').hidden = false;
     $('#warnings').replaceChildren(...data.warnings.map(w => node('p', w)));
@@ -778,6 +950,7 @@ async function init() {
         }
         invalidatePreview();
         revision = state.revision;
+        if (state.needsReview.size) resetFilter('review');
         render();
         connectionStatus('ready', '模型已就緒');
       }
@@ -793,10 +966,12 @@ async function init() {
       });
       const blob = await response.blob();
       if (!current()) return;
+      state.summary = readSummary(response);
       const shown = await showPreview('converted', blob);
       if (!current()) return;
       state.converted = true;
       state.convertedRevision = revision;
+      renderInsights();
       if (innerWidth <= 650) selectView('converted');
       $('#converted-state').textContent = shown ? '已轉換，可編輯' : '已轉換，預覽未顯示';
       $('#download-edited').hidden = !shown;

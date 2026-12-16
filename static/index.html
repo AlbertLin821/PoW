@@ -87,7 +87,7 @@
         <p class="panel-intro"><span id="counts">尚未載入文件</span></p>
         <div id="warnings" class="warnings" hidden></div>
         <div class="review-toolbar">
-          <label>顯示<select id="filter"><option value="review">待確認段落</option><option value="all">所有段落</option><option value="changed">有格式差異</option><option value="keep">保留或略過</option></select></label>
+          <label>顯示<select id="filter"><option value="changed">有格式差異</option><option value="review">待確認段落</option><option value="all">所有段落</option><option value="keep">保留或略過</option><option value="issue" hidden></option></select></label>
           <button id="reset-roles" type="button">還原規則建議</button>
         </div>
         <div id="empty" class="empty">選取文件後，這裡會列出原文、目前格式與角色建議。</div>
@@ -117,6 +117,12 @@
         <button id="download-edited" type="button" title="包含右側手動編輯，不附程式轉換的保留驗證報告。" hidden>下載編輯後文件</button>
       </div>
     </div>
+
+    <!-- 文件診斷（轉換前）／變更摘要（轉換後）；點項目可在「檢查」查看相關段落 -->
+    <section id="insights" class="insights" aria-live="polite" aria-labelledby="insights-title" hidden>
+      <h2 id="insights-title" class="insights-title"></h2>
+      <ul id="insights-items" class="insights-items"></ul>
+    </section>
 
     <!-- 尚未選取文件時的引導 -->
     <section id="dropzone" class="dropzone" aria-labelledby="dropzone-title">

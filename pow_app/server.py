@@ -116,8 +116,10 @@ async def export(doc_id:str,body:ExportRequest):
 
 @app.post('/api/documents/{doc_id}/preview')
 async def converted_preview(doc_id:str,body:ExportRequest):
-    data,_=get_doc(doc_id)['doc'].export(body.profile,body.selections,body.clean_leading)
-    return Response(data,media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    data,report=get_doc(doc_id)['doc'].export(body.profile,body.selections,body.clean_leading)
+    # A compact, ASCII-only summary so the page can say what changed without a second request.
+    return Response(data,media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    headers={'X-PoW-Summary':json.dumps(report['summary'],separators=(',',':'))})
 
 @app.post('/api/provider')
 async def configure(body:Provider):

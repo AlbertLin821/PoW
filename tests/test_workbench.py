@@ -213,3 +213,26 @@ def test_ai_batches_large_documents_and_preserves_complete_ids():
         result=asyncio.run(providers.classify(Provider(),d.rows,Profile(),'local-model'))
     assert request.call_count==2
     assert {s['paragraph_id'] for s in result['suggestions']}=={r['id'] for r in d.rows}
+
+def test_report_summary_counts_only_real_changes():
+    d=WordDocument(fixture())
+    _,report=d.export(Profile(),[Selection(paragraph_id='p-1',role='heading1'),Selection(paragraph_id='p-2',role='body')],clean=True)
+    items={c['paragraph_id']:c['changed_items'] for c in report['changes']}
+    assert {'font','size','bold','outline'}<=set(items['p-1'])
+    assert {'font','leading'}<=set(items['p-2']) and 'size' not in items['p-2']
+    s=report['summary']
+    assert s['paragraphs']==2 and s['changed_paragraphs']==2 and s['unchanged_paragraphs']==0
+    assert s['items']['leading']==1 and s['removed_leading_chars']==2 and s['items']['size']==1
+    # Exporting the corrected file again with the same profile finds nothing left to change.
+    again,_=d.export(Profile(),[Selection(paragraph_id='p-1',role='heading1'),Selection(paragraph_id='p-2',role='body')],clean=True)
+    _,second=WordDocument(again).export(Profile(),[Selection(paragraph_id='p-1',role='heading1'),Selection(paragraph_id='p-2',role='body')],clean=True)
+    assert second['summary']['changed_paragraphs']==0
+
+def test_preview_exposes_change_summary_header():
+    with TestClient(app) as client:
+        h={'x-pow-token':client.get('/api/session').json()['token']}
+        doc=client.post('/api/documents',content=fixture(),headers=h).json()
+        body={'profile':Profile().model_dump(),'selections':[{'paragraph_id':'p-1','role':'heading1'}]}
+        response=client.post('/api/documents/'+doc['document_id']+'/preview',json=body,headers=h)
+        summary=json.loads(response.headers['x-pow-summary'])
+        assert summary['changed_paragraphs']==1 and summary['text_preserved'] is True
