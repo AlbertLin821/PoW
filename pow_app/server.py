@@ -116,8 +116,22 @@ async def export(doc_id:str,body:ExportRequest):
 
 @app.post('/api/documents/{doc_id}/preview')
 async def converted_preview(doc_id:str,body:ExportRequest):
-    data,_=get_doc(doc_id)['doc'].export(body.profile,body.selections,body.clean_leading)
-    return Response(data,media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+    entry=get_doc(doc_id)
+    data,report=entry['doc'].export(body.profile,body.selections,body.clean_leading)
+    # Keep the latest report so the page can fetch per-paragraph changes for highlighting;
+    # the compact ASCII summary travels with the preview itself.
+    report_id=secrets.token_urlsafe(12);entry['report']=(report_id,report)
+    return Response(data,media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    headers={'X-PoW-Summary':json.dumps(report['summary'],separators=(',',':')),'X-PoW-Report':report_id})
+
+@app.get('/api/documents/{doc_id}/reports/{report_id}')
+async def preview_report(doc_id:str,report_id:str):
+    stored=get_doc(doc_id).get('report')
+    if not stored or stored[0]!=report_id:raise HTTPException(404,'轉換結果已更新，請重新轉換。')
+    report=stored[1]
+    return {'summary':report['summary'],
+            'paragraphs':[{'paragraph_id':c['paragraph_id'],'block':c['block'],'items':c['changed_items']} for c in report['changes'] if c['changed_items']]
+                        +[{'paragraph_id':c['paragraph_id'],'block':c['block'],'items':['page_break']} for c in report['layout_changes']]}
 
 @app.post('/api/provider')
 async def configure(body:Provider):

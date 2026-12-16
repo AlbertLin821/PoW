@@ -67,6 +67,37 @@ def guess(text, outline):
             return role
     return 'body' if text.strip() else 'keep'
 
+CHANGE_ITEMS=('font','size','bold','alignment','indent','line_spacing','spacing','outline','page_break','leading')
+
+def changed_items(row,role,profile,size,heading,page_break,removed):
+    """List which formatting items actually differ from the profile for one paragraph."""
+    formats=row['formats'];items=[]
+    if any(f['chinese_font']!=profile.chinese_font or f['latin_font']!=profile.latin_font for f in formats):items.append('font')
+    if any(f['size']!=size for f in formats):items.append('size')
+    if heading and any(not f['bold'] for f in formats):items.append('bold')
+    if row['alignment']!=('left' if heading else profile.alignment):items.append('alignment')
+    if not row['numbered_heading']:
+        target=0 if heading else profile.first_line_chars
+        current=row['first_line_chars'] if row['first_line_chars'] is not None else (0 if not row['first_line_pt'] else None)
+        if current!=target or row['left_indent_pt'] or row['right_indent_pt']:items.append('indent')
+    if row['line_spacing']!=profile.line_spacing:items.append('line_spacing')
+    before=size if heading and role!='heading1' else 0
+    after=size if role=='heading1' else profile.paragraph_after
+    if row['space_before']!=before or row['space_after']!=after:items.append('spacing')
+    if row['outline_level']!=(int(role[-1])-1 if heading else 9):items.append('outline')
+    if page_break and not row['page_break_before']:items.append('page_break')
+    if removed:items.append('leading')
+    return items
+
+def summarize(changes,layout_changes,total):
+    """Totals shown to the user after conversion: how many paragraphs changed and in which way."""
+    counts={k:sum(k in c['changed_items'] for c in changes) for k in CHANGE_ITEMS}
+    counts['page_break']+=len(layout_changes)
+    changed={c['paragraph_id'] for c in changes if c['changed_items']}|{c['paragraph_id'] for c in layout_changes}
+    return {'paragraphs':total,'changed_paragraphs':len(changed),'unchanged_paragraphs':total-len(changed),
+            'items':counts,'removed_leading_chars':sum(c['removed_leading'] for c in changes),
+            'text_preserved':True,'package_preserved':True}
+
 class WordDocument:
     def __init__(self, data):
         if len(data)>MAX_FILE:
@@ -115,6 +146,11 @@ class WordDocument:
         if self.root.xpath('/w:document/w:body/w:sdt',namespaces=NS):
             self.warnings.append('主文件內容控制項內的段落不列入修正。')
         self.rows=[self.inspect(i,p) for i,p in enumerate(self.paras)]
+        # Position among body-level blocks (paragraphs, tables, block content controls), which is
+        # how the browser document viewer numbers what it renders; used to match paragraphs on screen.
+        blocks=[n for n in self.root.find(q('body')) if n.tag in (q('p'),q('tbl'),q('sdt'))]
+        position={id(n):i for i,n in enumerate(blocks)}
+        for row,p in zip(self.rows,self.paras):row['block']=position[id(p)]
         self.protect_front_matter()
 
     def protect_front_matter(self):
@@ -223,7 +259,7 @@ class WordDocument:
                 pp=p.find(q('pPr'))
                 if pp is None:pp=ET.Element(q('pPr'));p.insert(0,pp)
                 setprop(pp,'pageBreakBefore',val=1)
-                layout_changes.append({'paragraph_id':row['id'],'reason':'前置頁標題依Word已儲存分頁明確從新頁開始。'})
+                layout_changes.append({'paragraph_id':row['id'],'block':row['block'],'reason':'前置頁標題依Word已儲存分頁明確從新頁開始。'})
         for i,(p,row) in enumerate(zip(paras,self.rows)):
             role=roles.get(row['id'],'keep')
             if role=='keep':continue
@@ -262,8 +298,9 @@ class WordDocument:
                             n.text=s[cut:];remaining-=cut;removed+=cut
                         elif n.tag!=q('rPr'):remaining=0
                 expected[i]=original[i][removed:]
-            changes.append({'paragraph_id':row['id'],'role':role,'size_pt':size,'removed_leading':removed,
-                            'before':{k:v for k,v in row.items() if k not in ('text','id','role')},
+            items=changed_items(row,role,profile,size,heading,page_break,removed)
+            changes.append({'paragraph_id':row['id'],'block':row['block'],'role':role,'size_pt':size,'removed_leading':removed,'changed_items':items,
+                            'before':{k:v for k,v in row.items() if k not in ('text','id','role','block')},
                             'after':{'chinese_font':profile.chinese_font,'latin_font':profile.latin_font,'size_pt':size,'alignment':'left' if heading else profile.alignment,'first_line_chars':0 if heading else profile.first_line_chars,'line_spacing':profile.line_spacing}})
         sect=root.find('.//'+q('sectPr'))
         setprop(sect,'pgSz',w=11906,h=16838,orient='portrait')
@@ -283,6 +320,6 @@ class WordDocument:
         with zipfile.ZipFile(io.BytesIO(result)) as z:
             if not all(z.read(n)==v for n,v in self.parts.items() if n!='word/document.xml'):
                 raise DocumentError('封裝保留檢查未通過，已停止匯出。')
-        report={'changes':changes,'layout_changes':layout_changes,'verification':{'text_preserved_except_approved_leading':True,'other_package_parts_unchanged':True,'word_rendered':False},
+        report={'summary':summarize(changes,layout_changes,len(self.rows)),'changes':changes,'layout_changes':layout_changes,'verification':{'text_preserved_except_approved_leading':True,'other_package_parts_unchanged':True,'word_rendered':False},
                 'profile':profile.model_dump(),'warnings':self.warnings,'page_layout':'已套用 A4 單欄及指定頁邊界；不新增頁碼。'}
         return result,report
